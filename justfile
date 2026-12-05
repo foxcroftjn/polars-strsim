@@ -1,5 +1,6 @@
 # run this prior to commit
 pre-commit: check format
+    cargo test
 
 # run linting checks
 check:
@@ -9,14 +10,13 @@ check:
 # format files
 format:
     cargo fmt
-    uvx ruff format
+    uvx ruff check --fix
 
-# build wheels for linux
+# build wheel
 build:
     uvx --with 'maturin[patchelf,zig]' maturin build --release --target x86_64-unknown-linux-gnu --zig
-    uvx --with 'maturin[patchelf,zig]' maturin build --release --target aarch64-unknown-linux-gnu --zig
 
-# test linux wheels
+# test wheel
 test-build:
     uv run --no-project --isolated --with polars-strsim --find-links target/wheels python demo.py
 

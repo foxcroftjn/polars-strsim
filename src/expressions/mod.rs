@@ -1,8 +1,7 @@
-#![allow(clippy::unused_unit)]
 mod strsim;
 
 use polars::prelude::*;
-use pyo3_polars::derive::{polars_expr, CallerContext};
+use pyo3_polars::derive::{CallerContext, polars_expr};
 use strsim::SimilarityFunctionType;
 
 #[polars_expr(output_type=Float64)]

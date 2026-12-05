@@ -1,5 +1,6 @@
 import polars as pl
-from polars_strsim import levenshtein, jaro, jaro_winkler, jaccard, sorensen_dice
+
+from polars_strsim import jaccard, jaro, jaro_winkler, levenshtein, sorensen_dice
 
 df = pl.DataFrame(
     {

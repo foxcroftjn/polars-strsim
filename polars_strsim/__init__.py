@@ -1,7 +1,9 @@
 from pathlib import Path
+
 import polars as pl
-from polars.plugins import register_plugin_function
 from polars._typing import IntoExpr
+from polars.plugins import register_plugin_function
+
 from polars_strsim.utils import parse_into_expr
 
 
@@ -61,9 +63,9 @@ def sorensen_dice(expr: IntoExpr, other: IntoExpr) -> pl.Expr:
 
 
 __all__ = [
-    "levenshtein",
+    "jaccard",
     "jaro",
     "jaro_winkler",
-    "jaccard",
+    "levenshtein",
     "sorensen_dice",
 ]
