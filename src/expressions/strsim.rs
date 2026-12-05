@@ -2,7 +2,7 @@ use polars::prelude::*;
 use pyo3_polars::derive::CallerContext;
 use pyo3_polars::export::polars_core::POOL;
 use rayon::prelude::*;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 const INITIAL_BUFFER_LENGTH: usize = 50;
 
@@ -165,6 +165,10 @@ struct Jaro {
     a_buffer: Vec<char>,
     b_buffer: Vec<char>,
     flagged: Vec<[bool; 2]>,
+    p1_keys: HashSet<char>,
+    p2_keys: HashSet<char>,
+    p1: HashMap<char, Vec<usize>>,
+    p2: HashMap<char, Vec<usize>>,
 }
 
 impl Jaro {
@@ -173,6 +177,10 @@ impl Jaro {
             a_buffer: Vec::with_capacity(INITIAL_BUFFER_LENGTH),
             b_buffer: Vec::with_capacity(INITIAL_BUFFER_LENGTH),
             flagged: Vec::with_capacity(INITIAL_BUFFER_LENGTH),
+            p1_keys: HashSet::new(),
+            p2_keys: HashSet::new(),
+            p1: HashMap::with_capacity(INITIAL_BUFFER_LENGTH),
+            p2: HashMap::with_capacity(INITIAL_BUFFER_LENGTH),
         }
     }
 }
@@ -194,53 +202,73 @@ impl SimilarityFunction for Jaro {
             self.b_buffer.extend(b.chars());
             &self.b_buffer
         };
-        if a.len() == 1 && b.len() == 1 {
-            return if a[0] == b[0] { 1.0 } else { 0.0 };
-        }
-        let bound = a.len().max(b.len()) / 2 - 1;
-        let mut m = 0;
+        let p1_keys = {
+            self.p1_keys.clear();
+            &mut self.p1_keys
+        };
+        let p2_keys = {
+            self.p2_keys.clear();
+            &mut self.p2_keys
+        };
+        let p1 = { &mut self.p1 };
+        let p2 = { &mut self.p2 };
+        let (s1, s2) = if a.len() <= b.len() { (a, b) } else { (b, a) };
+        let l1 = s1.len();
+        let l2 = s2.len();
+        let range = (l2 / 2).saturating_sub(1);
         let flagged = {
             self.flagged.clear();
-            self.flagged
-                .extend(std::iter::repeat([false; 2]).take(a.len().max(b.len())));
+            self.flagged.extend(std::iter::repeat_n([false; 2], l2));
             &mut self.flagged
         };
-        for (i, &a_i) in a.iter().take(b.len() + bound).enumerate() {
-            let lowerbound = if bound > i { 0 } else { i - bound };
-            let upperbound = (i + bound).min(b.len() - 1);
-            for j in lowerbound..=upperbound {
-                if a_i == b[j] && !flagged[j][1] {
+        for (i, &ch) in s1.iter().enumerate() {
+            if p1_keys.insert(ch) {
+                p1.entry(ch).and_modify(|list| list.clear());
+            }
+            p1.entry(ch).or_default().push(i);
+        }
+        for (j, &ch) in s2.iter().enumerate() {
+            if p2_keys.insert(ch) {
+                p2.entry(ch).and_modify(|list| list.clear());
+            }
+            p2.entry(ch).or_default().push(j);
+        }
+        let mut m = 0;
+        for alpha in p1_keys.intersection(p2_keys) {
+            let list1 = &p1[alpha];
+            let list2 = &p2[alpha];
+            let mut k = 0;
+            for &i in list1 {
+                let lowerbound = i.saturating_sub(range);
+                let upperbound = (i + range).min(l2 - 1);
+                while k < list2.len() && list2[k] < lowerbound {
+                    k += 1;
+                }
+                if k < list2.len() && list2[k] <= upperbound {
                     m += 1;
                     flagged[i][0] = true;
-                    flagged[j][1] = true;
-                    break;
+                    flagged[list2[k]][1] = true;
+                    k += 1;
                 }
             }
         }
-        let t = flagged
-            .iter()
-            .enumerate()
-            .filter_map(|(i, [flag, _])| match flag {
-                true => Some(i),
-                false => None,
-            })
-            .zip(
-                flagged
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(j, [_, flag])| match flag {
-                        true => Some(j),
-                        false => None,
-                    }),
-            )
-            .filter(|&(i, j)| a[i] != b[j])
-            .count();
         if m == 0 {
-            0.0
-        } else {
-            (m as f64 / a.len() as f64 + m as f64 / b.len() as f64 + (m - t / 2) as f64 / m as f64)
-                / 3.0
+            return 0.0;
         }
+        let mut t = 0;
+        let mut k = 0;
+        for i in 0..l1 {
+            if flagged[i][0] {
+                while !flagged[k][1] {
+                    k += 1;
+                }
+                if s1[i] != s2[k] {
+                    t += 1;
+                }
+                k += 1;
+            }
+        }
+        (m as f64 / l1 as f64 + m as f64 / l2 as f64 + (m - t / 2) as f64 / m as f64) / 3.0
     }
 }
 
@@ -257,7 +285,7 @@ impl JaroWinkler {
 impl SimilarityFunction for JaroWinkler {
     fn compute(&mut self, a: &str, b: &str) -> f64 {
         let jaro_similarity = self.jaro.compute(a, b);
-        return if jaro_similarity > 0.7 {
+        if jaro_similarity > 0.7 {
             let shared_prefix_length = a
                 .chars()
                 .zip(b.chars())
@@ -267,7 +295,7 @@ impl SimilarityFunction for JaroWinkler {
             jaro_similarity + (shared_prefix_length * 0.1 * (1.0 - jaro_similarity))
         } else {
             jaro_similarity
-        };
+        }
     }
 }
 
