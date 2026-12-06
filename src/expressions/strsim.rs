@@ -164,11 +164,17 @@ impl SimilarityFunction for Levenshtein {
 struct Jaro {
     a_buffer: Vec<char>,
     b_buffer: Vec<char>,
-    flagged: Vec<[bool; 2]>,
     p1_keys: HashSet<char>,
     p2_keys: HashSet<char>,
     p1: HashMap<char, Vec<usize>>,
     p2: HashMap<char, Vec<usize>>,
+    s1_positions: Vec<u32>,
+    s2_positions: Vec<u32>,
+    s1_counts: [u32; 256],
+    s2_counts: [u32; 256],
+    s1_matched: Vec<bool>,
+    s2_matched: Vec<bool>,
+    stride: usize,
 }
 
 impl Jaro {
@@ -176,22 +182,107 @@ impl Jaro {
         Jaro {
             a_buffer: Vec::with_capacity(INITIAL_BUFFER_LENGTH),
             b_buffer: Vec::with_capacity(INITIAL_BUFFER_LENGTH),
-            flagged: Vec::with_capacity(INITIAL_BUFFER_LENGTH),
             p1_keys: HashSet::new(),
             p2_keys: HashSet::new(),
             p1: HashMap::with_capacity(INITIAL_BUFFER_LENGTH),
             p2: HashMap::with_capacity(INITIAL_BUFFER_LENGTH),
+            s1_positions: Vec::new(),
+            s2_positions: Vec::new(),
+            s1_counts: [0; 256],
+            s2_counts: [0; 256],
+            s1_matched: Vec::with_capacity(INITIAL_BUFFER_LENGTH),
+            s2_matched: Vec::with_capacity(INITIAL_BUFFER_LENGTH),
+            stride: 0,
         }
     }
-}
 
-impl SimilarityFunction for Jaro {
-    fn compute(&mut self, a: &str, b: &str) -> f64 {
-        if (a.is_empty() && b.is_empty()) || (a == b) {
-            return 1.0;
-        } else if a.is_empty() || b.is_empty() {
+    fn compute_ascii(&mut self, a: &[u8], b: &[u8]) -> f64 {
+        let (s1, s2) = if a.len() <= b.len() { (a, b) } else { (b, a) };
+        let l1 = s1.len();
+        let l2 = s2.len();
+        let range = (l2 / 2).saturating_sub(1);
+        if l2 > self.stride {
+            self.stride = l2.max(self.stride * 2).max(INITIAL_BUFFER_LENGTH);
+            self.s1_positions.resize(256 * self.stride, 0);
+            self.s2_positions.resize(256 * self.stride, 0);
+        }
+        let stride = self.stride;
+        if self.s1_matched.len() < l1 {
+            self.s1_matched.resize(l1, false);
+        }
+        if self.s2_matched.len() < l2 {
+            self.s2_matched.resize(l2, false);
+        }
+        for &c in s1 {
+            let ci = c as usize;
+            self.s1_counts[ci] = 0;
+            self.s2_counts[ci] = 0;
+        }
+        for &c in s2 {
+            self.s2_counts[c as usize] = 0;
+        }
+        for (i, &c) in s1.iter().enumerate() {
+            let ci = c as usize;
+            let k = self.s1_counts[ci] as usize;
+            self.s1_positions[ci * stride + k] = i as u32;
+            self.s1_counts[ci] += 1;
+        }
+        for (j, &c) in s2.iter().enumerate() {
+            let ci = c as usize;
+            let k = self.s2_counts[ci] as usize;
+            self.s2_positions[ci * stride + k] = j as u32;
+            self.s2_counts[ci] += 1;
+        }
+        let mut m: usize = 0;
+        for &c in s1 {
+            let ci = c as usize;
+            let count2 = self.s2_counts[ci];
+            if count2 != 0 {
+                let count1 = self.s1_counts[ci] as usize;
+                let count2 = count2 as usize;
+                let mut ptr1 = 0;
+                let mut ptr2 = 0;
+                while ptr1 < count1 && ptr2 < count2 {
+                    let p1 = self.s1_positions[ci * stride + ptr1] as usize;
+                    let p2 = self.s2_positions[ci * stride + ptr2] as usize;
+                    let diff = p1.abs_diff(p2);
+                    if diff <= range {
+                        m += 1;
+                        self.s1_matched[p1] = true;
+                        self.s2_matched[p2] = true;
+                        ptr1 += 1;
+                        ptr2 += 1;
+                    } else if p2 < p1 {
+                        ptr2 += 1;
+                    } else {
+                        ptr1 += 1;
+                    }
+                }
+            }
+            self.s1_counts[ci] = 0;
+        }
+        if m == 0 {
             return 0.0;
         }
+        let mut t: usize = 0;
+        let mut k = 0;
+        for (i, &c1) in s1.iter().enumerate() {
+            if self.s1_matched[i] {
+                self.s1_matched[i] = false;
+                while !self.s2_matched[k] {
+                    k += 1;
+                }
+                if c1 != s2[k] {
+                    t += 1;
+                }
+                self.s2_matched[k] = false;
+                k += 1;
+            }
+        }
+        (m as f64 / l1 as f64 + m as f64 / l2 as f64 + (m - t / 2) as f64 / m as f64) / 3.0
+    }
+
+    fn compute_chars(&mut self, a: &str, b: &str) -> f64 {
         let a = {
             self.a_buffer.clear();
             self.a_buffer.extend(a.chars());
@@ -216,11 +307,12 @@ impl SimilarityFunction for Jaro {
         let l1 = s1.len();
         let l2 = s2.len();
         let range = (l2 / 2).saturating_sub(1);
-        let flagged = {
-            self.flagged.clear();
-            self.flagged.extend(std::iter::repeat_n([false; 2], l2));
-            &mut self.flagged
-        };
+        if self.s1_matched.len() < l1 {
+            self.s1_matched.resize(l1, false);
+        }
+        if self.s2_matched.len() < l2 {
+            self.s2_matched.resize(l2, false);
+        }
         for (i, &ch) in s1.iter().enumerate() {
             if p1_keys.insert(ch) {
                 p1.entry(ch).and_modify(|list| list.clear());
@@ -246,8 +338,8 @@ impl SimilarityFunction for Jaro {
                 }
                 if k < list2.len() && list2[k] <= upperbound {
                     m += 1;
-                    flagged[i][0] = true;
-                    flagged[list2[k]][1] = true;
+                    self.s1_matched[i] = true;
+                    self.s2_matched[list2[k]] = true;
                     k += 1;
                 }
             }
@@ -257,18 +349,36 @@ impl SimilarityFunction for Jaro {
         }
         let mut t = 0;
         let mut k = 0;
-        for i in 0..l1 {
-            if flagged[i][0] {
-                while !flagged[k][1] {
+        for (i, &c1) in s1.iter().enumerate() {
+            if self.s1_matched[i] {
+                self.s1_matched[i] = false;
+                while !self.s2_matched[k] {
                     k += 1;
                 }
-                if s1[i] != s2[k] {
+                if c1 != s2[k] {
                     t += 1;
                 }
+                self.s2_matched[k] = false;
                 k += 1;
             }
         }
         (m as f64 / l1 as f64 + m as f64 / l2 as f64 + (m - t / 2) as f64 / m as f64) / 3.0
+    }
+}
+
+impl SimilarityFunction for Jaro {
+    // adapted from https://github.com/joyantabasak13/LinearJaro
+    fn compute(&mut self, a: &str, b: &str) -> f64 {
+        if (a.is_empty() && b.is_empty()) || (a == b) {
+            return 1.0;
+        } else if a.is_empty() || b.is_empty() {
+            return 0.0;
+        }
+        if a.is_ascii() && b.is_ascii() {
+            self.compute_ascii(a.as_bytes(), b.as_bytes())
+        } else {
+            self.compute_chars(a, b)
+        }
     }
 }
 
@@ -405,6 +515,8 @@ mod tests {
         lev.test("", "", 1.0);
         lev.test("string", "", 0.0);
         lev.test("", "string", 0.0);
+        lev.test("wood", "woodé", 0.8);
+        lev.test("woo™", "woo™€", 0.8);
     }
 
     #[test]
@@ -490,6 +602,8 @@ mod tests {
         j.test("", "", 1.0);
         j.test("string", "", 0.0);
         j.test("", "string", 0.0);
+        j.test("wood", "woodé", 0.93333333);
+        j.test("woo™", "woo™€", 0.93333333);
     }
 
     #[test]
@@ -830,6 +944,8 @@ mod tests {
         jw.test("", "", 1.0);
         jw.test("string", "", 0.0);
         jw.test("", "string", 0.0);
+        jw.test("wood", "woodé", 0.96);
+        jw.test("woo™", "woo™€", 0.96);
     }
 
     #[test]
@@ -1366,6 +1482,8 @@ mod tests {
         jac.test("", "", 1.0);
         jac.test("string", "", 0.0);
         jac.test("", "string", 0.0);
+        jac.test("wood", "woodé", 0.8);
+        jac.test("woo™", "woo™€", 0.8);
     }
 
     #[test]
@@ -1467,6 +1585,8 @@ mod tests {
         sd.test("", "", 1.0);
         sd.test("string", "", 0.0);
         sd.test("", "string", 0.0);
+        sd.test("wood", "woodé", 0.88888889);
+        sd.test("woo™", "woo™€", 0.88888889);
     }
 
     #[test]

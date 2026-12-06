@@ -14,6 +14,7 @@ format:
 
 # build wheel
 build:
+    rm -rf target/wheels
     uvx --with 'maturin[patchelf,zig]' maturin build --release --target x86_64-unknown-linux-gnu --zig
 
 # test wheel

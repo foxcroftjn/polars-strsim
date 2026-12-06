@@ -3,7 +3,7 @@ requires = ["maturin>=1.0,<2.0", "polars>=1.3.0"]
 build-backend = "maturin"
 
 [project]
-version = "0.2.5"
+version = "0.2.6"
 name = "polars-strsim"
 dependencies = ["polars>=1.3.0,<3.0"]
 requires-python = ">=3.10"
